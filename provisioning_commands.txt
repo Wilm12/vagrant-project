@@ -1,0 +1,175 @@
+
+Vagrant Project Provisioning Commands
+This document contains provisioning scripts for each VM in the correct order of dependency:
+
+MySQL (database)
+
+Memcache (caching layer)
+
+RabbitMQ (messaging broker)
+
+Tomcat (application server)
+
+Nginx (reverse proxy / load balancer)
+
+1. mysql.sh
+Installs MariaDB, secures root, creates the accounts database, and grants privileges.
+
+bash
+#!/usr/bin/env bash
+set -e
+
+sudo apt update -y && sudo apt upgrade -y
+sudo apt install -y mariadb-server git
+
+# Start and enable MariaDB
+sudo systemctl start mariadb
+sudo systemctl enable mariadb
+
+# Secure root user
+sudo mysql -e "ALTER USER 'root'@'localhost' IDENTIFIED BY 'admin123';"
+sudo mysql -u root -padmin123 -e "DELETE FROM mysql.user WHERE User='';"
+sudo mysql -u root -padmin123 -e "DROP DATABASE IF EXISTS test;"
+sudo mysql -u root -padmin123 -e "FLUSH PRIVILEGES;"
+
+# Create application database and user
+mysql -u root -padmin123 <<EOF
+CREATE DATABASE accounts;
+GRANT ALL PRIVILEGES ON accounts.* TO 'admin'@'localhost' IDENTIFIED BY 'admin123';
+GRANT ALL PRIVILEGES ON accounts.* TO 'admin'@'%' IDENTIFIED BY 'admin123';
+FLUSH PRIVILEGES;
+EOF
+
+sudo systemctl restart mariadb
+2. memcache.sh
+Installs Memcached and configures it to listen on all interfaces.
+
+bash
+#!/usr/bin/env bash
+set -e
+
+sudo apt update -y && sudo apt upgrade -y
+sudo apt install -y memcached libmemcached-tools
+
+# Start and enable Memcached
+sudo systemctl start memcached
+sudo systemctl enable memcached
+
+# Allow external connections
+sudo sed -i 's/-l 127.0.0.1/-l 0.0.0.0/' /etc/memcached.conf
+sudo systemctl restart memcached
+3. rabbitmq.sh
+Installs RabbitMQ, enables management, and creates a test user.
+
+bash
+#!/usr/bin/env bash
+set -e
+
+sudo apt update -y && sudo apt upgrade -y
+sudo apt install -y wget curl gnupg apt-transport-https erlang rabbitmq-server
+
+# Enable and start RabbitMQ
+sudo systemctl enable rabbitmq-server
+sudo systemctl start rabbitmq-server
+
+# Allow guest access remotely
+echo "loopback_users.guest = false" | sudo tee /etc/rabbitmq/rabbitmq.conf
+sudo systemctl restart rabbitmq-server
+
+# Create application user
+sudo rabbitmqctl add_user test test
+sudo rabbitmqctl set_user_tags test administrator
+sudo rabbitmqctl set_permissions -p / test ".*" ".*" ".*"
+4. tomcat.sh
+Installs Tomcat, builds the app from source, and deploys it as ROOT.war.
+
+bash
+#!/usr/bin/env bash
+set -e
+
+TOMURL="https://archive.apache.org/dist/tomcat/tomcat-10/v10.1.26/bin/apache-tomcat-10.1.26.tar.gz"
+
+# Install Java, Git, Maven
+sudo apt update -y && sudo apt upgrade -y
+sudo apt install -y openjdk-17-jdk openjdk-17-jre git wget unzip zip maven
+
+# Download and install Tomcat
+cd /tmp/
+wget $TOMURL -O tomcatbin.tar.gz
+EXTOUT=$(tar xzvf tomcatbin.tar.gz)
+TOMDIR=$(echo $EXTOUT | cut -d '/' -f1)
+
+sudo useradd --shell /usr/sbin/nologin tomcat || true
+sudo rsync -avzh /tmp/$TOMDIR/ /usr/local/tomcat/
+sudo chown -R tomcat:tomcat /usr/local/tomcat
+
+# Create systemd service
+sudo tee /etc/systemd/system/tomcat.service > /dev/null <<EOT
+[Unit]
+Description=Tomcat
+After=network.target
+
+[Service]
+User=tomcat
+Group=tomcat
+WorkingDirectory=/usr/local/tomcat
+Environment=JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+Environment=CATALINA_HOME=/usr/local/tomcat
+Environment=CATALINA_BASE=/usr/local/tomcat
+ExecStart=/usr/local/tomcat/bin/catalina.sh run
+ExecStop=/usr/local/tomcat/bin/shutdown.sh
+RestartSec=10
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOT
+
+sudo systemctl daemon-reload
+sudo systemctl enable tomcat
+sudo systemctl start tomcat
+
+# Clone and build app
+cd /tmp/
+git clone -b local https://github.com/hkhcoder/vprofile-project.git
+cd vprofile-project
+mvn clean install
+
+# Deploy WAR
+sudo systemctl stop tomcat
+sleep 10
+sudo rm -rf /usr/local/tomcat/webapps/ROOT*
+sudo cp target/vprofile-v2.war /usr/local/tomcat/webapps/ROOT.war
+sudo chown tomcat:tomcat /usr/local/tomcat/webapps/ROOT.war
+sudo systemctl start tomcat
+sleep 10
+sudo systemctl restart tomcat
+5. nginx.sh
+Installs Nginx and configures it to proxy requests to Tomcat.
+
+bash
+#!/usr/bin/env bash
+set -e
+
+sudo apt update -y && sudo apt upgrade -y
+sudo apt install -y nginx
+
+# Configure reverse proxy
+cat <<EOF | sudo tee /etc/nginx/sites-available/vproapp
+upstream vproapp {
+    server tomcat:8080;
+}
+
+server {
+    listen 80;
+    location / {
+        proxy_pass http://vproapp;
+    }
+}
+EOF
+
+# Enable site and restart Nginx
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo ln -s /etc/nginx/sites-available/vproapp /etc/nginx/sites-enabled/vproapp
+sudo nginx -t
+sudo systemctl restart nginx

@@ -1,0 +1,47 @@
+Vagrant.configure("2") do |config|
+  # Enable hostmanager plugin
+  config.hostmanager.enabled = true
+  config.hostmanager.manage_host = true
+  config.hostmanager.manage_guest = true
+
+  # MySQL VM
+  config.vm.define "mysql" do |mysql|
+    mysql.vm.box = "ubuntu/jammy64"
+    mysql.vm.hostname = "mysql"
+    mysql.vm.network "private_network", ip: "192.168.56.10"
+    mysql.vm.provision "shell", path: "scripts/mysql.sh"
+  end
+
+  # Memcache VM
+  config.vm.define "memcache" do |mc|
+    mc.vm.box = "ubuntu/jammy64"
+    mc.vm.hostname = "memcache"
+    mc.vm.network "private_network", ip: "192.168.56.11"
+    mc.vm.provision "shell", path: "scripts/memcache.sh"
+  end
+
+  # RabbitMQ VM
+  config.vm.define "rabbitmq" do |rb|
+    rb.vm.box = "ubuntu/jammy64"
+    rb.vm.hostname = "rabbitmq"
+    rb.vm.network "private_network", ip: "192.168.56.12"
+    rb.vm.provision "shell", path: "scripts/rabbitmq.sh"
+  end
+
+  # Tomcat VM
+  config.vm.define "tomcat" do |tc|
+    tc.vm.box = "ubuntu/jammy64"
+    tc.vm.hostname = "tomcat"
+    tc.vm.network "private_network", ip: "192.168.56.13"
+    tc.vm.provision "shell", path: "scripts/tomcat.sh"
+  end
+
+  # Nginx VM
+  config.vm.define "nginx" do |ng|
+    ng.vm.box = "ubuntu/jammy64"
+    ng.vm.hostname = "nginx"
+    ng.vm.network "private_network", ip: "192.168.56.14"
+    ng.vm.provision "shell", path: "scripts/nginx.sh"
+  end
+end
+
